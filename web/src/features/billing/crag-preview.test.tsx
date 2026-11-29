@@ -43,7 +43,7 @@ describe('CRAG draft boundary', () => {
     expect(html).not.toContain('¥0')
   })
 
-  it('shows the Telegram group on the preview canvas', () => {
+  it('does not show a Telegram group on the preview canvas', () => {
     const html = renderToStaticMarkup(
       <PreviewCanvas
         draft={{ plans: [plan] }}
@@ -51,8 +51,8 @@ describe('CRAG draft boundary', () => {
         onPick={vi.fn()}
       />
     )
-    expect(html).toContain('href="https://t.me/vm2api"')
-    expect(html).toContain('TG 群')
+    expect(html).not.toContain('t.me/')
+    expect(html).not.toContain('TG 群')
   })
 
   it('rejects invalid theme, edit and duplicate draft ids', () => {

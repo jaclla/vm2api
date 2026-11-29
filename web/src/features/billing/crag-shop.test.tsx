@@ -346,12 +346,11 @@ describe('CRAG buyer presentation and activation wire', () => {
     }
   })
 
-  it('links the Telegram group from both purchase pages', () => {
+  it('does not link a Telegram group from either purchase page', () => {
     for (const device of [false, true]) {
       const page = render(device)
-      expect(page).toContain('href="https://t.me/vm2api"')
-      expect(page).toContain('TG 群')
-      expect(page).toContain('Telegram 群 @vm2api')
+      expect(page).not.toContain('t.me/')
+      expect(page).not.toContain('TG 群')
     }
   })
 

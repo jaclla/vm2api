@@ -1,6 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Eye, EyeOff, Info, KeyRound, ReceiptText } from 'lucide-react'
-import { IconTelegram } from '@/assets/brand-icons'
 import {
   CRAG_GEMINI_DEFAULT_PLAN,
   CRAG_GEMINI_UNIT_PRICE_MINOR,
@@ -364,16 +363,6 @@ export function PreviewCanvas({
               {copy('description')}
             </p>
           </div>
-          <a
-            href='https://t.me/vm2api'
-            target='_blank'
-            rel='noreferrer'
-            title='Telegram 群 @vm2api'
-            className='inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-[#229ED9]/40 bg-[#229ED9]/10 px-2.5 text-sm font-medium text-[#229ED9] outline-hidden transition-colors hover:bg-[#229ED9]/18 focus-visible:ring-2 focus-visible:ring-ring'
-          >
-            <IconTelegram aria-hidden className='size-4 shrink-0' />
-            TG 群
-          </a>
         </header>
         <div
           className={`grid min-w-0 items-start gap-5 ${ordersSide ? ordersSideClass : ''}`}
