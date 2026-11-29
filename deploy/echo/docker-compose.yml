@@ -1,70 +1,24 @@
-# Echo 服务器部署用 compose（基于上游 docker-compose.yml，仅默认镜像改为 ghcr.io/jaclla/vm2api:edge）。
+# Echo 服务器部署用 compose：只跑控制面容器，复用宿主机已有的 PostgreSQL 与 Redis。
+# 默认镜像 ghcr.io/jaclla/vm2api:edge。
 #
-# 放到服务器项目目录 /data/vm2api/docker-compose.yml（先备份原文件），然后：
-#   cd /data/vm2api && docker compose pull && docker compose up -d
-#
-# 不自带 Redis：复用宿主机已有 Redis（需映射到 127.0.0.1），在 .env 里配置：
+# 前提：共享 PG / Redis 已映射到本机 127.0.0.1（控制面是 network_mode: host）。
+# .env 里至少配置：
+#   VM2API_DB_DRIVER=postgres
+#   DATABASE_URL=postgres://vm2api:密码@127.0.0.1:5432/vm2api
 #   REDIS_URL=redis://:密码@127.0.0.1:6379/3      # 用独立库号，key 另带 vm2api: 前缀
 #
-# 服务名 / 容器名 / 数据卷名与上游保持一致。
-# 不要再用 install.sh upgrade：它会把镜像改回 ghcr.io/dofastted/vm2api。
+# 放到服务器项目目录（如 /data/vm2api）后：
+#   docker compose pull && docker compose up -d
 #
-# 安全约定：vm2api 使用 network_mode: host，因此 postgres 仅监听 127.0.0.1，
-# 既供控制面本机直连，也不向公网暴露数据库端口。
+# 容器名保持 vm2api：控制面靠 `docker inspect vm2api` 自省宿主挂载路径。
+# 不要用 install.sh upgrade：它会把镜像改回 ghcr.io/dofastted/vm2api。
 services:
-  postgres:
-    image: ${VM2API_PG_IMAGE:-postgres:18-alpine}
-    container_name: ${VM2API_PG_CONTAINER_NAME:-vm2api-postgres}
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:${VM2API_PG_PORT:-5432}:5432"
-    environment:
-      POSTGRES_USER: ${POSTGRES_USER:-vm2api}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-vm2api_change_me}
-      POSTGRES_DB: ${POSTGRES_DB:-vm2api}
-      # PostgreSQL 18 默认 PGDATA 为 /var/lib/postgresql/18/docker，显式固定避免匿名卷丢失数据
-      PGDATA: /var/lib/postgresql/data
-      TZ: ${TZ:-UTC}
-    command:
-      - postgres
-      - -c
-      - max_connections=${PG_MAX_CONNECTIONS:-200}
-      - -c
-      - shared_buffers=${PG_SHARED_BUFFERS:-256MB}
-      - -c
-      - effective_cache_size=${PG_EFFECTIVE_CACHE_SIZE:-768MB}
-      - -c
-      - work_mem=${PG_WORK_MEM:-16MB}
-      - -c
-      - maintenance_work_mem=${PG_MAINTENANCE_WORK_MEM:-128MB}
-      - -c
-      - wal_buffers=16MB
-      - -c
-      - checkpoint_completion_target=${PG_CHECKPOINT_COMPLETION_TARGET:-0.9}
-      - -c
-      - max_wal_size=${PG_MAX_WAL_SIZE:-1GB}
-      - -c
-      - idle_in_transaction_session_timeout=${PG_IDLE_IN_TX_TIMEOUT_MS:-60000}
-      - -c
-      - random_page_cost=1.1
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-vm2api} -d ${POSTGRES_DB:-vm2api}"]
-      interval: 5s
-      timeout: 5s
-      retries: 12
-      start_period: 10s
-
   vm2api:
     image: ${VM2API_IMAGE:-ghcr.io/jaclla/vm2api}:${VM2API_IMAGE_TAG:-edge}
     container_name: ${VM2API_CONTAINER_NAME:-vm2api}
     restart: unless-stopped
     init: true
     network_mode: host
-    depends_on:
-      postgres:
-        condition: service_healthy
     cap_add:
       - NET_ADMIN
       - NET_RAW
@@ -114,6 +68,3 @@ services:
       - ./bin:/opt/vm2api/bin
       - ./share:/opt/vm2api/share
       - ./src/config:/opt/vm2api/src/config
-
-volumes:
-  postgres_data:
