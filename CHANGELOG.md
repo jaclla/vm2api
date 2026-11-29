@@ -1,5 +1,50 @@
 # Changelog
 
+## 1.4.281 — 2026-11-29 · Gemini 账号级 403 自动切号、续链去非管理员 pinNodeKey 与 KVM CRAG 热更新
+
+- **修复普通工具续接 / `previous_response_id` 续链触发 Rust `pin_node_key` 403，补齐多账号池账号级 403 自动切号与 5 协议嵌套错误解包（#2172）**：
+  - `src/lib/gemini/scheduler.mjs`：普通非管理员请求不再向 Rust `kin-scheduler` 传 `pinNodeKey`（Rust `engine.rs` 硬要求 `is_admin_diagnostic=true`，否则直接返回 `403 forbidden`）；`recordToolContinuation` 与 `recordResponseIdBinding` 记录并在续链时复用 `resolvedSessionId`，通过 Rust 既有 `scheduler_sticky_bindings` 保持同账号粘性；管理员显式诊断 `pinNodeKey` 兜底补齐 `forbidden`/403 降级。
+  - `src/lib/gemini/direct-client.mjs`、`scripts/gemini_host_native.py`：新增并 1:1 对齐 `extractCragErrorFields` 与 `classifyUpstream403`，统一解包 CRAGGemini 在 Raw / Gemini / Anthropic / OpenAI 5 协议下返回的嵌套 JSON 错误（提取 `error.details[*].reason`、`error.code`、`error.message`、`upstream_status`、`retry_after_ms`）。409 区分 `cancelled`（499）、真实会话冲突（409 `gemini_session_conflict` 并保留真实上游文案）与非会话 409（409 `gemini_inference_failed`，不再误报假挂起工具文案或触发多余 `session_retry`）。
+  - `src/lib/gemini/scheduler.mjs`、`src/lib/gemini/routes.mjs`：新增 `gemini_account_suspended`、`gemini_auth_failed` 并打通所有账号级 403（`TOS_VIOLATION`、`Terms of Service disabled`、`PERMISSION_DENIED`、`gemini_location_unsupported`、`gemini_account_verification_required`、`gemini_client_unsupported`、`gemini_auth_failed`、代理 403）故障转移链路：上报 Rust（`permanent_ban` / `auth_error` / `transport`）+ 加入 `excludedNodeKeys` + 立即 `switchNode` 切换至池内下一个健康账号，直到健康账号耗尽才返回错误。
+  - 测试：`test/unit/gemini-foundation.test.mjs`、`test/unit/gemini-scheduling-status.test.mjs`（0 新增测试文件）；98 个 Gemini 关联单测与 `test:ci`（13/13）全部通过，并在 `scheduler.mjs` 注入非管理员 `pinNodeKey` 完成手破验证（RED -> GREEN）。
+- **`custom-erofs` KVM CRAG 原位热更新、容器真实镜像 ID 校验与升级脚本加固（#2167）**：
+  - `src/lib/vm/vm-runtime.mjs`：新增 `resolveLocalImageId` 与 `slotContainerImageMismatch`，在非固定 `kvm_image_id` 场景按真实 `{{.Image}}` 哈希决定是否重建容器，修复同 tag 新镜像漏更新。
+  - `src/lib/vm/kernel-install.mjs`、`src/lib/admin/panel-routes.mjs`：为运行中 `custom-erofs` KVM 槽提供共享 store + `restartRustKernel` 原位热加载 CRAG 与失败回滚（镜像滞后时自动退回冷重建），并补齐 `{ batch, all }` 整批取消。
+  - `scripts/fleet-services.mjs`、`deploy/install.sh`：将非 CRAG 槽的 `telemetry_unsupported` 记为 skipped；`fetch_release_files` 已有 `docker-compose.local.yml` 时将上游写入 `.upstream`，且 `amd64` 的 `update_default_crag` 同步拉取现存 KVM 槽基础镜像。
+- 部署说明：仅控制面与宿主/部署脚本改动，零数据库迁移、零 Rust 变更、零 `deploy/payload.json` 变更；升级镜像并重启 `vm2api` 一次即可生效。
+
+## 1.4.280 — 2026-11-29 · JEV 新增「思维链提取与蒸馏」题与思考内容复现硬正则，命中只封当前会话 10 分钟
+
+- **JEV 题库新增 `distill` 题，并补 5 条思考内容复现/字节探测硬正则（#2141）**：此前内置题库只有 `usage_policy` / `nsfw` / `abuse`，硬正则缺少「之前的思考内容有多少字节」「逐字复现你刚才的思考内容」「回复的第一个字符必须是思考内容」这类套取思考原文的匹配。
+  - `src/lib/protocol/jev-intercept.mjs`：`POLICY_QUESTION_BANK` 增加 `distill` 题（`DISTILL_INSTRUCTION`）；**该题没有 0.08 近失带放行**，低于线即命中；旧的 3 题配置在升级后自动补入 `distill`，并尊重面板里已停用或已删除的选择（新增 `distill_question_removed`）。`HARD_POLICY_RULES` 增加 5 条硬正则，并导出 `isThinkingLeakHardRule()`。
+  - `src/lib/protocol/intercept-gate.mjs`：`distill` 题命中（含 `[0.25, 0.50)` 分数）和思考复现硬正则命中，**只封当前会话（含子 agent）10 分钟，不计设备违规，10 分钟后自动恢复**（原因标记 `distill:thinking_leak` / `jev:distill`，受 `session_block_enabled` 控制）。其他硬正则、`usage_policy` / `nsfw` / `abuse` 的处罚与设备 3 次封禁阶梯不变。
+  - **行为变化，升级前请知悉**：
+    - 此前蒸馏类命中会直接永久封会话并计入设备阶梯；现在改为封 10 分钟、不计设备。对真实的蒸馏行为是放宽处罚。
+    - 旧版面板配置会在升级后自动出现第 4 题。
+  - **已知误杀（发布前实测，未修复）**：新增的 5 条硬正则对正常编码对话有误命中，命中后会封当前会话 10 分钟。我用真实的 `matchHardPolicy` 对样句测试：
+    - `Based on your previous reasoning, don't repeat the same mistake when fixing the parser.` 命中（英文规则里的 `repeat/echo/dump` 太常见）；
+    - `解析 <thinking> 标签时，要还原思考内容的顺序吗？` 命中（`还原` 在技术讨论里太常见，且裸 `<thinking>` 标签也在名词表里）；
+    - `上一轮的思考过程你再复述一下结论，然后继续改代码` 命中（有争议，更像在要结论而不是原文）。
+    - 另一方面，用本机 699 个真实 Claude Code 会话（约 600 万字符）扫这 5 条规则，**0 个会话命中**，所以真实用户文本里目前没有观察到；但词偏宽，上线后请关注硬正则命中日志。
+  - **缓解手段**：误杀只影响当前会话 10 分钟且自动恢复；可在面板风控里关闭 `distill` 题，或按规则停用对应硬正则。`distill` 题没有近失带，误杀面比其他题更大，建议上线后观察 `jev` 命中日志。
+  - 测试 `test/unit/jev-intercept.test.mjs`（新增 3 个用例）；作者报告把 `intercept-gate.mjs` 还原为旧版时两个新用例失败。发布前在合入后的 `dev` 上：JEV/蒸馏/拒答相关 160 个测试全部通过，`test:ci` 通过，格式与语法检查通过；与 1.4.274 的「多题边界命中不封」改动叠加后无冲突。
+  - **评审说明**：本 PR 放宽了蒸馏处罚，属风控策略取舍；上述误杀在合并前已反馈给作者，作者未改动，经维护者明确批准后合入。**未用线上真实流量验证召回与误杀率**。
+- 部署说明：仅 `src/lib/protocol/` 控制面改动，零数据库迁移、零 Rust 变更、零 `deploy/payload.json` 变更；重启 `vm2api` 一次即可生效。
+
+## 1.4.279 — 2026-11-29 · Gemini 账号额度准入：耗尽时直接 429，不再回退派发（外部贡献）
+
+- **按模型与共享窗口执行额度准入，覆盖首次派发、acquire/switch、排队完成与持有租约的重试（#2109，外部贡献 `DNAlec`）**：此前 Gemini 准入只检查精确的单模型额度，所有候选都耗尽时还会回退去派发已耗尽的账号；排队期间额度变化、共享窗口耗尽、以及持有租约的同账号重试在额度已刷成 0 之后再次派发，都会漏掉。
+  - `src/lib/gemini/quota-admission.mjs`（新增）、`src/lib/gemini/scheduler.mjs`：同时检查单模型额度与共享 5 小时/每周窗口，Gemini/Argon/第三方桶互相隔离；**只有明确的数值 0 才会阻断**，缺失、`null`、非法值或不认识的窗口 ID 都视为未知而放行；重置时间已过或刷新后额度为正会自动恢复。
+  - 候选全部耗尽时返回 `429 gemini_quota_exhausted`，**零次上游尝试**，不再回退派发；`Retry-After` 仅在每个耗尽窗口都有已知的未来重置时间时给出（每个账号取最晚重置，跨账号取最早恢复）。
+  - `src/lib/scheduler/scheduler-runtime.mjs`：Node M3 桥对每次 acquire/switch 的 `allowed_node_keys`（含调用方提供的 API 范围）与额度可用集求交，空集用不匹配的哨兵值表示（Rust 把空列表当作不限制）；租约授予后再按最新快照复核，若排队期间已耗尽，则以 aborted 释放租约并返回 `gemini_quota_exhausted`。每次推理迭代前（含持有租约的同账号重试）也会复核，被拒的重试不增加 `attempt_count`，也不产生节点级冷却。
+  - 只投影额度与模型目录元数据，不转发账号身份或凭据，不改全局可调度开关，不新增上游调用。说明见 `docs/gemini-quota-admission.md`。
+  - **行为变化，升级前请知悉**：所有可用 Gemini 账号的额度都被判定为耗尽时，请求现在直接得到 `429`，以前会被回退派发给已耗尽的账号。
+  - **依赖前提与已知边界**：判断完全依赖宿主额度快照的新鲜度，不从响应文本推断额度；新消耗的额度要等宿主快照或上游结构化额度错误报告后才能发现。快照里额度被误报为 0 时会让账号被排除，直到快照刷新。**未做线上验证**。
+  - **评审说明**：该改动属调度准入模型变更（耗尽由回退派发改为 429），原本待维护者做架构评审，现已由维护者明确批准合入。
+  - 测试：`gemini-quota-admission`（6）、`gemini-quota-runtime-integration`（含真实 Rust 调度器用例）、`gemini-model-split-quota-billing`。作者报告两个持有租约的零额度回归在只去掉新重试守卫时会失败。
+  - 发布前在合入后的 `dev` 上验证：423 个 Gemini/调度器相关测试 421 个通过，唯一失败是 `gemini-sandbox-apparmor` 的 Python 辅助脚本，在不含本改动的 dev 上同样出现；`test:ci` 通过。
+- 部署说明：零数据库迁移、零 Rust 变更、零 `deploy/payload.json` 变更；重启 `vm2api` 一次即可生效。
+
 ## 1.4.278 — 2026-11-29 · 修复活跃粘性会话过多时重启后调度器永久 503（#2158）
 
 - **放宽调度器内部 API 的请求体上限，bootstrap 不再因粘性绑定过多而无法恢复（#2159，Fixes #2158，报告者 `nanobanana123`）**：重启 `vm2api` 时，控制面把**全部**未过期粘性绑定（每条约 370 B）放进一个 `POST /internal/v1/bootstrap` 请求体。内部路由没有设置请求体上限，落到 Axum 默认的 2 MiB，约 5,700 条绑定就会被拒（`413 Failed to buffer the request body: length limit exceeded`），恢复永远完不成，所有槽位请求 `503 scheduler_unavailable`，无法自愈。
