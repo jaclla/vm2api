@@ -34,6 +34,8 @@ services:
       KIN_OAUTH_AUTH_BIN: /opt/vm2api/bin/kin-oauth-auth
       KIN_COMPUTER_BIN: ${KIN_COMPUTER_BIN:-/opt/vm2api/bin/kin-computer}
       KIN_AUTO_SYNC_WRAP: ${KIN_AUTO_SYNC_WRAP:-1}
+      # 面板「检查更新 / 一键升级」读取的 Release 仓库（内核与签名载荷仍取上游）
+      VM2API_RELEASE_REPO: ${VM2API_RELEASE_REPO:-jaclla/vm2api}
       # 数据库与缓存默认指向本机 127.0.0.1；若外部云库配置了 DATABASE_URL / REDIS_URL 则自动优先生效
       VM2API_DB_DRIVER: ${VM2API_DB_DRIVER:-auto}
       DATABASE_URL: ${DATABASE_URL:-}

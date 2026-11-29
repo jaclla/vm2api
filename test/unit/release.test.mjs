@@ -20,6 +20,8 @@ import {
   upgradeCommand,
   clearReleaseCache,
   INSTALL_SCRIPT_URL,
+  GITHUB_REPO,
+  releaseRepo,
 } from '../../src/lib/admin/release.mjs'
 
 const FIXTURE = `# Changelog
@@ -440,6 +442,43 @@ test('running helper blocks a duplicate update and exited helpers expose their a
     assert.equal((await readHostUpgradeStatus(docker.options)).state, 'succeeded')
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true })
+    clearReleaseCache()
+  }
+})
+
+test('releaseRepo honours a valid VM2API_RELEASE_REPO and ignores junk', () => {
+  assert.equal(releaseRepo({}), GITHUB_REPO)
+  assert.equal(releaseRepo({ VM2API_RELEASE_REPO: 'jaclla/vm2api' }), 'jaclla/vm2api')
+  assert.equal(releaseRepo({ VM2API_RELEASE_REPO: 'bad repo; rm -rf /' }), GITHUB_REPO)
+})
+
+test('custom release repo checks its own releases and prints a Compose upgrade command', async () => {
+  const prev = { repo: process.env.VM2API_RELEASE_REPO, root: process.env.VM2API_HOST_ROOT }
+  process.env.VM2API_RELEASE_REPO = 'jaclla/vm2api'
+  process.env.VM2API_HOST_ROOT = '/data/vm2api'
+  clearReleaseCache()
+  try {
+    let url = ''
+    const status = await buildUpdateStatus({
+      currentVersion: '1.4.278',
+      fetchImpl: async (u) => {
+        url = u
+        return { ok: true, json: async () => ({ tag_name: 'v1.4.281' }) }
+      },
+    })
+    assert.equal(url, 'https://api.github.com/repos/jaclla/vm2api/releases/latest')
+    assert.equal(status.repo, 'jaclla/vm2api')
+    assert.match(status.html_url, /^https:\/\/github\.com\/jaclla\/vm2api\/releases\/tag\/v1\.4\.281$/)
+    assert.match(status.upgrade_command, /^cd \/data\/vm2api && /)
+    assert.match(status.upgrade_command, /VM2API_IMAGE_TAG=v1\.4\.281/)
+    assert.match(status.upgrade_command, /docker compose pull vm2api && sudo docker compose up -d vm2api$/)
+    assert.doesNotMatch(status.upgrade_command, /install\.sh/)
+    assert.match(upgradeCommand('v1.4.281', undefined, 'arm64'), /VM2API_IMAGE_TAG=v1\.4\.281-arm64/)
+  } finally {
+    for (const [key, value] of [['VM2API_RELEASE_REPO', prev.repo], ['VM2API_HOST_ROOT', prev.root]]) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
     clearReleaseCache()
   }
 })

@@ -1,0 +1,138 @@
+# Fork-only: follow dofastted/vm2api releases.
+# When upstream publishes a new vX.Y.Z tag, merge it into this fork's main (keeping
+# the Echo changes), tag the merge commit vX.Y.Z and run `release`, which publishes
+# ghcr.io/<owner>/vm2api:vX.Y.Z / latest plus a GitHub Release the panel upgrades to.
+#
+# Optional secret SYNC_TOKEN (fine-grained PAT: Contents + Workflows read/write on this
+# repo). Without it, merges that touch .github/workflows/ cannot be pushed.
+name: upstream-sync
+
+on:
+  schedule:
+    - cron: '17 * * * *'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Upstream tag to sync (default: latest vX.Y.Z)'
+        required: false
+        type: string
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: write
+  issues: write
+
+env:
+  UPSTREAM_REPO: dofastted/vm2api
+
+jobs:
+  sync:
+    if: github.repository != 'dofastted/vm2api'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
+
+      - name: find upstream tag
+        id: find
+        shell: bash
+        env:
+          REQUESTED: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          # Keep upstream tags out of refs/tags: this fork re-creates them on its own merge commits.
+          git fetch --no-tags upstream '+refs/tags/v*:refs/upstream-tags/v*'
+          tag="${REQUESTED:-}"
+          if [ -z "$tag" ]; then
+            tag=$(git for-each-ref --format='%(refname:strip=2)' refs/upstream-tags |
+              grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          fi
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "invalid tag '$tag'" >&2; exit 1; }
+          git rev-parse -q --verify "refs/upstream-tags/$tag" >/dev/null || { echo "upstream has no $tag" >&2; exit 1; }
+          current="v$(tr -d '[:space:]' < VERSION)"
+          if git ls-remote --exit-code --tags origin "refs/tags/$tag" >/dev/null; then
+            echo "$tag already published here"; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # main already past this tag (e.g. merged a newer one by hand): nothing to publish.
+          # Equal is fine: a hand-resolved merge only still needs the tag + release.
+          if [ "$current" != "$tag" ] && [ "$(printf '%s\n%s\n' "$current" "$tag" | sort -V | tail -1)" = "$current" ]; then
+            echo "main ($current) is already ahead of $tag"; echo "skip=1" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "skip=0" >> "$GITHUB_OUTPUT"
+
+      - name: merge upstream release
+        id: merge
+        if: steps.find.outputs.skip == '0'
+        shell: bash
+        env:
+          TAG: ${{ steps.find.outputs.tag }}
+        run: |
+          set -euo pipefail
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898333+github-actions[bot]@users.noreply.github.com'
+          if ! git merge --no-ff --no-edit -m "chore(sync): merge upstream ${TAG}" "refs/upstream-tags/${TAG}"; then
+            git diff --name-only --diff-filter=U | sed 's/^/- /' > "$RUNNER_TEMP/conflicts.txt"
+            git merge --abort
+            echo "conflict=1" >> "$GITHUB_OUTPUT"
+            exit 1
+          fi
+          version=$(tr -d '[:space:]' < VERSION)
+          test "v${version}" = "$TAG" || { echo "VERSION ${version} does not match ${TAG} after merge" >&2; exit 1; }
+          git tag -a "$TAG" -m "Echo ${TAG} (upstream ${UPSTREAM_REPO}@${TAG})"
+          git push origin HEAD:main
+          git push origin "refs/tags/${TAG}"
+
+      - name: start release
+        if: steps.find.outputs.skip == '0'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.find.outputs.tag }}
+          HAS_PAT: ${{ secrets.SYNC_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          # A PAT tag push already triggers `release`; GITHUB_TOKEN pushes do not.
+          if [ "$HAS_PAT" = true ]; then
+            echo "release triggered by the ${TAG} tag push"
+          else
+            gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref "$TAG"
+          fi
+          echo "Synced upstream ${TAG}; release started." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: report conflict
+        if: failure() && steps.merge.outputs.conflict == '1'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.find.outputs.tag }}
+        run: |
+          set -euo pipefail
+          title="upstream ${TAG} 合并冲突，需要手动处理"
+          if gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number -q '.[0].number' | grep -q .; then
+            exit 0
+          fi
+          {
+            echo "自动同步 ${UPSTREAM_REPO} 的 ${TAG} 时与 main 上的 Echo 改动冲突，未发布。"
+            echo
+            echo "冲突文件："
+            cat "$RUNNER_TEMP/conflicts.txt"
+            echo
+            echo '本地处理：'
+            echo '```bash'
+            echo "git fetch --no-tags https://github.com/${UPSTREAM_REPO}.git +refs/tags/${TAG}:refs/upstream-tags/${TAG}"
+            echo 'git checkout main && git pull'
+            echo "git merge --no-ff refs/upstream-tags/${TAG}   # 解决冲突后提交并 push main"
+            echo '```'
+            echo "然后在 Actions 里手动运行 upstream-sync（tag 填 ${TAG}）即可打 tag 并发布。"
+          } > "$RUNNER_TEMP/body.md"
+          gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body-file "$RUNNER_TEMP/body.md"

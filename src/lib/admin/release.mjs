@@ -17,6 +17,21 @@ const execFileAsync = promisify(execFile)
 const UPGRADE_SCRIPT = fs.readFileSync(path.join(MODULE_PROJECT, 'scripts', 'panel-upgrade.sh'), 'utf8')
 
 export const GITHUB_REPO = 'dofastted/vm2api'
+const REPO_PATTERN = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/
+
+/**
+ * Repository whose GitHub releases drive the panel update check and one-click
+ * upgrade (`VM2API_RELEASE_REPO`, e.g. a fork that republishes upstream tags).
+ * Kernel / signed payload assets keep coming from GITHUB_REPO.
+ */
+export function releaseRepo(env = process.env) {
+  const value = String(env.VM2API_RELEASE_REPO || '').trim()
+  return REPO_PATTERN.test(value) ? value : GITHUB_REPO
+}
+
+export function usesCustomReleaseRepo(env = process.env) {
+  return releaseRepo(env) !== GITHUB_REPO
+}
 export const INSTALL_SCRIPT_URL = `https://raw.githubusercontent.com/${GITHUB_REPO}/main/deploy/install.sh`
 export const DOCKER_SOCK = '/var/run/docker.sock'
 
@@ -195,8 +210,17 @@ export function changelogSince(entries, currentVersion) {
   })
 }
 
-export function upgradeCommand(target) {
+export function upgradeCommand(target, root, arch = process.arch) {
   const tag = normalizeTag(target)
+  if (usesCustomReleaseRepo()) {
+    // Fork images: install.sh would refetch upstream compose files, so pin the tag and recreate via Compose.
+    const dir = hostRoot(root)
+    const imageTag = tag ? imageTagFor(tag, arch) : ''
+    const pin = imageTag
+      ? `(grep -q '^VM2API_IMAGE_TAG=' .env && sudo sed -i 's|^VM2API_IMAGE_TAG=.*|VM2API_IMAGE_TAG=${imageTag}|' .env || echo 'VM2API_IMAGE_TAG=${imageTag}' | sudo tee -a .env >/dev/null) && `
+      : ''
+    return `cd ${dir} && ${pin}sudo docker compose pull vm2api && sudo docker compose up -d vm2api`
+  }
   const flag = tag ? ` --version ${tag}` : ''
   return `curl -sSL ${INSTALL_SCRIPT_URL} | sudo bash -s -- upgrade${flag}`
 }
@@ -229,7 +253,7 @@ export function publicRelease(payload) {
     version,
     tag: normalizeTag(version),
     name: payload.name || `vm2api ${version}`,
-    html_url: payload.html_url || `https://github.com/${GITHUB_REPO}/releases/tag/${normalizeTag(version)}`,
+    html_url: payload.html_url || `https://github.com/${releaseRepo()}/releases/tag/${normalizeTag(version)}`,
     published_at: payload.published_at || payload.created_at || null,
     notes: String(payload.body || '').trim(),
   }
@@ -250,7 +274,7 @@ export async function fetchLatestRelease({
     return { release: releaseCache.value, error: 'fetch_unavailable', cached: false }
   }
   try {
-    const res = await fetchImpl(`https://api.github.com/repos/${GITHUB_REPO}/releases/latest`, {
+    const res = await fetchImpl(`https://api.github.com/repos/${releaseRepo()}/releases/latest`, {
       headers: githubHeaders(),
       signal: AbortSignal.timeout(GITHUB_TIMEOUT_MS),
     })
@@ -301,15 +325,15 @@ export async function buildUpdateStatus({ projectRoot: root, currentVersion, upg
     latest_tag: latest ? normalizeTag(latest) : null,
     update_available: updateAvailable,
     check_status: latest ? 'ok' : 'failed',
-    html_url: remote.release?.html_url || `https://github.com/${GITHUB_REPO}/releases`,
+    html_url: remote.release?.html_url || `https://github.com/${releaseRepo()}/releases`,
     published_at: remote.release?.published_at || null,
     name: remote.release?.name || null,
     notes: remote.release?.notes || newer[0]?.title || '',
     changelog: newer,
     needs_wrap_cli_sync: needsWrap,
-    upgrade_command: upgradeCommand(updateAvailable ? latest : ''),
+    upgrade_command: upgradeCommand(updateAvailable ? latest : '', root),
     check_command: `sudo bash ${hostRoot(root)}/deploy/install.sh check`,
-    repo: GITHUB_REPO,
+    repo: releaseRepo(),
     source_error: remote.error,
     ...(upgrade ? { upgrade } : {}),
   }
@@ -477,7 +501,7 @@ export async function startHostUpgrade({
       error: { message: '无效版本', code: 'invalid_version' },
     }
   }
-  const command = upgradeCommand(target)
+  const command = upgradeCommand(target, root, arch)
   if (!confirm) {
     return {
       status: 200,
