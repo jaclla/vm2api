@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link } from '@tanstack/react-router'
+import { APP_NAME } from '@/config/brand'
 import { DOCS_URL, REPO_URL } from '@/config/repo'
 import { ArrowRight } from 'lucide-react'
 import { IconGithub } from '@/assets/brand-icons'
@@ -60,7 +61,7 @@ export function WelcomeTopBar({
             <span className='grid size-7 place-items-center rounded-lg bg-foreground text-background transition-transform duration-300 group-hover:scale-105'>
               <Logo aria-hidden className='size-4' />
             </span>
-            <span className='text-sm font-semibold tracking-tight'>vm2api</span>
+            <span className='text-sm font-semibold tracking-tight'>{APP_NAME}</span>
           </button>
 
           <div className='flex items-center gap-0.5'>

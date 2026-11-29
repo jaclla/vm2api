@@ -1,3 +1,4 @@
+import { APP_NAME } from '@/config/brand'
 import { canOpenPath } from '@/config/nav'
 import {
   Boxes,
@@ -92,7 +93,7 @@ export const sidebarData: SidebarData = {
   },
   teams: [
     {
-      name: 'vm2api',
+      name: APP_NAME,
       logo: LayoutDashboard,
       plan: 'Console API',
     },

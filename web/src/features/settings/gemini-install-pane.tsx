@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type MouseEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { Check, Copy, RefreshCw } from 'lucide-react'
+import { APP_NAME } from '@/config/brand'
 import { isApiError } from '@/lib/api'
 import { geminiAuthorizationLabel } from '@/lib/gemini-account-status'
 import { GEMINI_MAINTENANCE_SECTION_ID } from '@/lib/gemini-recovery'
@@ -113,7 +114,7 @@ function BootstrapNotice({ endpointMissing }: { endpointMissing: boolean }) {
         </AlertDescription>
       </Alert>
       <p className='text-sm text-muted-foreground'>
-        如果安装目录不是 <code>/opt/vm2api</code>，请先替换为宿主机现有 vm2api
+        如果安装目录不是 <code>/opt/vm2api</code>，请先替换为宿主机现有 {APP_NAME}
         安装目录的绝对路径。
       </p>
       <div className='space-y-2'>

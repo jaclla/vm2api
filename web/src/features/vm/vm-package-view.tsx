@@ -1,3 +1,4 @@
+import { APP_NAME } from '@/config/brand'
 import { cn } from '@/lib/utils'
 import { localProxyText } from '@/lib/vm-status'
 
@@ -37,7 +38,7 @@ export function readPackageFacts(text: string): PackageRead | null {
   }
   const root = record(doc)
   if (!root || root.type !== 'vm2api-vm-package') {
-    return { ok: false, error: '这不是 vm2api 单槽包' }
+    return { ok: false, error: `这不是 ${APP_NAME} 单槽包` }
   }
   const vm = record(root.vm)
   if (!vm) return { ok: false, error: '包里没有 vm' }

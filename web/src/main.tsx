@@ -13,6 +13,7 @@ import {
 import { toast } from 'sonner'
 import { useAuthStore } from '@/stores/auth-store'
 import { ApiError } from '@/lib/api'
+import { APP_NAME, APP_SUBTITLE } from '@/config/brand'
 import { handleServerError } from '@/lib/handle-server-error'
 import { onPanelSessionExpired } from '@/lib/session'
 import { DirectionProvider } from './context/direction-provider'
@@ -20,6 +21,8 @@ import { FontProvider } from './context/font-provider'
 import { ThemeProvider } from './context/theme-provider'
 import { routeTree } from './routeTree.gen'
 import './styles/index.css'
+
+document.title = `${APP_NAME} · ${APP_SUBTITLE}`
 
 onPanelSessionExpired(() => {
   useAuthStore.setState({ token: '', user: '', me: null })

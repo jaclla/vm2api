@@ -1,4 +1,5 @@
 import { queryOptions } from '@tanstack/react-query'
+import { APP_NAME } from '@/config/brand'
 import { ApiError, api, isApiError } from '@/lib/api'
 
 const ROOT = '/api/panel/gemini/maintenance'
@@ -117,7 +118,7 @@ const MAINTENANCE_ERROR_LABELS: Record<string, string> = {
   gemini_maintenance_apparmor_unavailable:
     '宿主机启用了 AppArmor userns 限制，但缺少 apparmor_parser、ABI 4.0 或 apparmor.service 未加载',
   gemini_maintenance_apparmor_policy_conflict:
-    '检测到非 vm2api 托管的 /etc/apparmor.d/vm2api-gemini 策略或符号链接，拒绝覆盖',
+    `检测到非 ${APP_NAME} 托管的 /etc/apparmor.d/vm2api-gemini 策略或符号链接，拒绝覆盖`,
   gemini_maintenance_apparmor_load_failed:
     '加载 vm2api-gemini AppArmor 策略失败，请检查宿主机 AppArmor 状态与日志',
   gemini_maintenance_apparmor_load_failed_timeout:

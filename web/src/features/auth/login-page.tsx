@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
+import { APP_NAME } from '@/config/brand'
 import { DOCS_URL } from '@/config/repo'
 import { Eye, EyeOff, LogIn, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
@@ -158,7 +159,7 @@ export function LoginPage() {
           <span className='grid size-7 place-items-center rounded-lg bg-foreground text-background transition-transform duration-300 group-hover:scale-105'>
             <Logo aria-hidden className='size-4' />
           </span>
-          <span className='text-sm font-semibold tracking-tight'>vm2api</span>
+          <span className='text-sm font-semibold tracking-tight'>{APP_NAME}</span>
         </Link>
         <ThemeSwitch />
       </header>
