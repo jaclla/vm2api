@@ -3,10 +3,13 @@
 # 放到服务器项目目录 /data/vm2api/docker-compose.yml（先备份原文件），然后：
 #   cd /data/vm2api && docker compose pull && docker compose up -d
 #
-# 服务名 / 容器名 / 数据卷名与上游保持一致，原有 PG、Redis、槽位数据可直接沿用。
+# 不自带 Redis：复用宿主机已有 Redis（需映射到 127.0.0.1），在 .env 里配置：
+#   REDIS_URL=redis://:密码@127.0.0.1:6379/3      # 用独立库号，key 另带 vm2api: 前缀
+#
+# 服务名 / 容器名 / 数据卷名与上游保持一致。
 # 不要再用 install.sh upgrade：它会把镜像改回 ghcr.io/dofastted/vm2api。
 #
-# 安全约定：vm2api 使用 network_mode: host，因此 postgres 与 redis 仅监听 127.0.0.1，
+# 安全约定：vm2api 使用 network_mode: host，因此 postgres 仅监听 127.0.0.1，
 # 既供控制面本机直连，也不向公网暴露数据库端口。
 services:
   postgres:
@@ -53,31 +56,6 @@ services:
       retries: 12
       start_period: 10s
 
-  redis:
-    image: ${VM2API_REDIS_IMAGE:-redis:8-alpine}
-    container_name: ${VM2API_REDIS_CONTAINER_NAME:-vm2api-redis}
-    restart: unless-stopped
-    ports:
-      - "127.0.0.1:${VM2API_REDIS_PORT:-6379}:6379"
-    command:
-      - redis-server
-      - --appendonly
-      - "yes"
-      - --maxmemory
-      - "${REDIS_MAXMEMORY:-256mb}"
-      - --maxmemory-policy
-      - allkeys-lru
-      - --requirepass
-      - "${REDIS_PASSWORD:-vm2api_redis_change_me}"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "redis-cli -a \"${REDIS_PASSWORD:-vm2api_redis_change_me}\" ping | grep -q PONG"]
-      interval: 5s
-      timeout: 5s
-      retries: 10
-      start_period: 5s
-
   vm2api:
     image: ${VM2API_IMAGE:-ghcr.io/jaclla/vm2api}:${VM2API_IMAGE_TAG:-edge}
     container_name: ${VM2API_CONTAINER_NAME:-vm2api}
@@ -86,8 +64,6 @@ services:
     network_mode: host
     depends_on:
       postgres:
-        condition: service_healthy
-      redis:
         condition: service_healthy
     cap_add:
       - NET_ADMIN
@@ -141,4 +117,3 @@ services:
 
 volumes:
   postgres_data:
-  redis_data:
