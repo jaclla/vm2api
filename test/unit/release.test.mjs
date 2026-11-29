@@ -22,6 +22,7 @@ import {
   INSTALL_SCRIPT_URL,
   GITHUB_REPO,
   releaseRepo,
+  hostRoot,
 } from '../../src/lib/admin/release.mjs'
 
 const FIXTURE = `# Changelog
@@ -480,5 +481,24 @@ test('custom release repo checks its own releases and prints a Compose upgrade c
       else process.env[key] = value
     }
     clearReleaseCache()
+  }
+})
+
+test('hostRoot infers the host install dir from subdirectory binds', () => {
+  const prev = { host: process.env.VM2API_HOST_ROOT, kin: process.env.KIN_HOST_ROOT }
+  delete process.env.VM2API_HOST_ROOT
+  delete process.env.KIN_HOST_ROOT
+  try {
+    const binds = { '/opt/vm2api/data': '/data/vm2api/data', '/opt/vm2api/vms': '/data/vm2api/vms' }
+    assert.equal(hostRoot('/opt/vm2api', (p) => binds[p] || p), '/data/vm2api')
+    assert.equal(hostRoot('/opt/vm2api', (p) => (p === '/opt/vm2api' ? '/srv/x' : p)), '/srv/x')
+    assert.equal(hostRoot('/opt/vm2api', (p) => p), '/opt/vm2api')
+    process.env.VM2API_HOST_ROOT = '/explicit'
+    assert.equal(hostRoot('/opt/vm2api', (p) => binds[p] || p), '/explicit')
+  } finally {
+    for (const [key, value] of [['VM2API_HOST_ROOT', prev.host], ['KIN_HOST_ROOT', prev.kin]]) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
   }
 })

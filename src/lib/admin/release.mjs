@@ -359,10 +359,19 @@ function which(cmd) {
  * Host path of the install dir. Explicit env wins, otherwise derived from the
  * control-plane container's own mounts; identity when running natively.
  */
-export function hostRoot(root) {
+export function hostRoot(root, mapPath = toHostPath) {
   const explicit = String(process.env.VM2API_HOST_ROOT || process.env.KIN_HOST_ROOT || '').trim()
   if (explicit) return explicit
-  return toHostPath(projectRoot(root), { projectRoot: projectRoot(root) })
+  const project = path.resolve(projectRoot(root))
+  const mapped = mapPath(project, { projectRoot: project })
+  if (mapped !== project) return mapped
+  // Compose binds ./data, ./vms … rather than the install dir itself; infer the dir from one of them.
+  for (const sub of ['data', 'vms', 'bin', 'share']) {
+    const inside = path.join(project, sub)
+    const host = mapPath(inside, { projectRoot: project })
+    if (host !== inside && path.basename(host) === sub) return path.dirname(host)
+  }
+  return mapped
 }
 
 export function canSpawnHostUpgrade({ dockerBin = which('docker'), sock = DOCKER_SOCK } = {}) {
