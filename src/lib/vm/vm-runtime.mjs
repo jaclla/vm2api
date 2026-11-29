@@ -691,9 +691,15 @@ export function slotContainerCommand(vm, { wrapKernel = false, routing = {} } = 
   return usesKernelCpuLimit(vm, routing) ? kernelCpuCommand(argv) : argv
 }
 
-/** A GPT slot container created before CODEX_SLOT_ROLE still runs kin-kernel as PID 1. */
+/**
+ * A GPT docker container created before CODEX_SLOT_ROLE still runs kin-kernel as PID 1.
+ * A KVM runner never carries the role label (its PID 1 boots the guest), so requiring
+ * it would docker rm the VM on every start/reload; same rule as remote codexRoleMatches.
+ */
 function codexContainerStale(existing, vm) {
-  return !!existing && isCodexVm(vm) && existing.role !== CODEX_SLOT_ROLE
+  if (!existing || !isCodexVm(vm)) return false
+  if (isKvmRuntime(vm) || existing.runtime === 'kvm') return false
+  return existing.role !== CODEX_SLOT_ROLE
 }
 
 export function containerHasKernelMount(name) {
@@ -1586,8 +1592,8 @@ export function buildKvmRunArgs({
   if (customKvm) {
     const resolvedStoreMode = String(storeMode || process.env.KIN_KVM_STORE_MODE || DEFAULT_KVM_STORE_MODE).trim()
     const resolvedStoreBlk = String(storeBlkImage || process.env.KIN_KVM_STORE_BLK_IMAGE || '').trim()
-    const guestUser = slotUser(vm)
-    const guestIds = slotGuestUidGid(vm)
+    const guestUser = slotUser(vm, { kvmMode, runtimeMode })
+    const guestIds = slotGuestUidGid(vm, { kvmMode, runtimeMode })
     const kernelAssets = resolveKvmKernelAssets(CUSTOM_OS_ASSETS_GUEST_DIR, {
       vm,
       ...(kernelTrack ? { kernelTrack } : {}),

@@ -1,5 +1,83 @@
 # Changelog
 
+## 1.4.289 — 2026-11-29 · 恢复 Codex 出站会话粘性账本，修复上游 WebSocket 长连接每轮重握手与缓存 Miss
+
+- **修复 `handleCodexProtocol` 在默认 `outbound_session = rebuild` 模式下每轮重铸随机 `outbound_session_id` 的回归**：切 Rust `kin-scheduler` 时 `src/lib/protocol/handle-codex.mjs` 将 `boundSessionId` / `boundVmId` 写死为空字符串，导致同一会话连续回合的出站 `session-id` 与 `prompt_cache_key` 每轮都变成新 UUID。结果一方面 `kin-codex-kernel` 按 `session-id` 索引的空闲上游 WSS 池永远无法命中（每轮 `ws_reused: false`、`ws_handshakes: 1`，多花 ~1.3s 握手），另一方面 OpenAI 提示词缓存 `prompt_cache_key` 每轮失效。
+  - `src/lib/protocol/handle-codex.mjs`：重新接入 `handle-protocol.mjs` 已传入的 `stickyRouter` 仅作出站 `session_id` 账本（入站路由与席位仍由 Rust `kin-scheduler` 单一权威裁决），对齐 Claude `failover-runner.mjs` 语义：入场异步 `prewarmKeys`（适配 PG + Redis L2 零阻塞）、同 VM 续轮复用原 `outbound_session_id`、故障转移换槽时自动重铸并 `replaceSession: true` 更新账本、借槽（`acquired.stood_in === true`）使用确定性借槽 epoch 且不覆写主槽绑定。
+  - 测试 `test/unit/handle-codex.test.mjs`（0 新增测试文件）：补强同 VM 续轮断言（`session.session_id`、`headers['session-id']`、`body.prompt_cache_key` 严格一致）、换槽故障转移后续轮保持新会话断言，以及 `stood_in: true` 借槽不覆写主槽会话用例；临时将 `boundSessionId` 改回空串做手破验证，3 条断言精准失败，恢复后全绿。
+- 部署说明：仅 `src/lib/protocol/handle-codex.mjs` 控制面改动，零数据库迁移、零前端改动、零 Rust 变更、零 `deploy/payload.json` 变更；升级控制面镜像并重启（或蓝绿切换）`vm2api` 即可生效。
+
+## 1.4.288 — 2026-11-29 · 升级 `kin-codex-kernel` 至 v0.4.10、出站 UA 默认跟随内核内置版本，并支持内核二进制升级空闲回收
+
+- **载荷钉选升级至 `kin-codex-kernel v0.4.10`（prerelease `payload-2026.11.29-codex-kernel-0.4.10`）**：此前 `deploy/payload.json` 仍钉选 2026-11-17 的旧版 `0.1.2` 二进制（SHA-256 `95727081…`），不声明 `uds_packed_v1` 与 `responses_ws_replay`，导致网关端自 v1.4.251 起合入的网关到内核 UDS gzip 滚动增量压缩与内核侧 `ws_replay` / `/interrupt` 未生效。
+  - `deploy/payload.json`：切换至公开 prerelease `payload-2026.11.29-codex-kernel-0.4.10`，将 `bin/kin-codex-kernel` 升级为 `v0.4.10`（linux/amd64，`15782032` B，SHA-256 `443067cf96e92ca4be501e3f652f31e4517653da39fed3971a3629e8baaec80f`；仅 `libm` / `libc` / `ld-linux` 动态依赖，最高 `GLIBC_2.34`，与 `Dockerfile.arm64-control` `x86-libs` 闭包 0 缺失），其余 11 个载荷资产与前版字节一致。
+- **出站 User-Agent 优先级收口（手填 > 内核内置，绝不高于系统内置版本）**：
+  - `src/config/routing.json`、`src/lib/protocol/codex-route.mjs`、`web/src/features/settings/routing-draft.ts`、`web/src/features/settings/openai-pane.tsx`：默认 `codex.user_agent` 改为 `'auto'`；留空或填写 `'auto'`（不区分大小写）均归一化为 `'auto'`，由 `kin-codex-kernel` 使用内置身份版本（v0.4.10 为 `codex-tui/0.171.0`），不拉取高于内核内置的版本号；手动填写非空值时优先覆盖，并补充与内核 `valid_user_agent` 对齐的 512B 长度与控制字符校验。
+  - 既有 `routing.json` 中已写入的非空 `codex.user_agent` 保持原样，不做强制迁移；同步更新 `docs/PANEL_API.md` 与 `docs/PROTOCOL.md`。
+- **内核二进制升级空闲回收**：
+  - `src/lib/transport/codex-kernel-client.mjs`、`src/lib/transport/codex-kernel-supervisor.mjs`、`src/server.mjs`：新增 `clearCodexKernelSocketCache`、`codexKernelBinDigest`（`stat` 缓存 SHA-256）与 `codex-kernel.bin` 印记，扩展 `shouldRecycleCodexKernel` 识别磁盘二进制变更，并在蓝绿切换 `runExclusivePass()` 执行 `vm2api-entrypoint sync` 后调用 `recycleStaleCodexKernels()` 回收空闲（`inFlight === 0`）旧版进程；繁忙槽位不断流，待下次空闲在 `ensureCodexKernel` 懒回收。
+- **验证与已知边界**：
+  - 真实 `kin-codex-kernel 0.4.10` loopback 实测（`test/unit/codex-kernel-loopback.test.mjs`）：`/internal/health` 返回 `worker_version: "0.4.10"` 与 `uds_packed_v1: true`，`/internal/v1/describe` 声明 `uds_packed_v1`、`responses_ws_replay`、`responses_interrupt`、`responses_turn_timing`；默认 `auto` 上游实测收到 `codex-tui/0.171.0`，手填覆盖精确生效；UDS 增量压缩 + 重启 409 恢复、WS `ws_replay` + `/interrupt` 均通过。
+  - 门禁：`npm run test:ci`（13/13）、Codex / 蓝绿核心 12 套件（276/276）、`pnpm -C web test:ci`（9/9 文件 100 用例）、`settings-routing-audit.test.tsx`（16/16）、`tsc -b`、`vite build` 与两项手破退化验证（UA 回退旧默认值、禁用二进制变更回收）均通过。
+  - **已知边界**：未在生产主机做实机部署与蓝绿实测；ARM64 控制面镜像仍通过 QEMU 运行 amd64 `kin-codex-kernel`（`deploy/check-x86-deps.py` 已核验依赖闭包 0 缺失，完整镜像构建由本次 `release` 流水线执行）。
+- 部署说明：含 `deploy/payload.json` 载荷变更与前后端控制面改动，零数据库迁移、零 Rust 变更；更新镜像 / 执行 `fetch-payload` 并重启（或蓝绿切换）`vm2api` 生效；如已手动设置旧版 `codex.user_agent` 且希望跟随内核内置版本，请在面板 OpenAI 设置中清空该项或改为 `auto` 后保存。
+
+## 1.4.287 — 2026-11-29 · 概览页 HealthDonut 的分数与状态文字不再上下重叠（外部贡献）
+
+- **修复概览页（`size=92`）与 VM 详情「代理」页（`size=80`）里 `HealthDonut` 仪表的分数与下方状态标签重叠（#2190，外部贡献 `Niutopia`）**：分数文字居中于 `y=36`、字号 19px，向下延伸到约 `y=45.5`；标签文字在 `y=49`，没有设置 `dominantBaseline`，默认按字母基线对齐，CJK 字形会向上延伸到约 `y=41.5`，与分数底部重叠约 3–4 个 SVG 单位（例如 `99` 与 `健康`）。
+  - `web/src/features/overview/health-gauge.tsx`：分数文字改为 `y=29`、`dominantBaseline="central"`、`fontSize: 18` 与 `tabular-nums`（占 `y ∈ [20, 38]`）；标签文字改为 `y=47`、`dominantBaseline="central"`、`fontSize: 8.5`（占 `y ∈ [42.75, 51.25]`）。两行都在内圈（`y ∈ [8.5, 63.5]`）之内，之间约 4.75 个单位的间隔。
+  - 测试 `web/src/features/overview/health-gauge.test.tsx`（新增）：断言两行的垂直分离、`dominantBaseline="central"`，以及 `0` / `99` / `100` 与 `size={92}` / `{80}` 下都在内圈范围内；还原为旧布局时该用例失败。
+  - 发布前在最新 `dev` 上验证：`prettier --check`、`tsc -b`、`pnpm build` 通过；`web` 的 `test:ci`（9 个文件 100 个测试）和概览页相关 15 个测试通过。
+  - **已知边界**：测试断言的是 SVG 属性与几何范围，**没有渲染截图确认视觉效果**；上面的行间距来自对坐标的推算。纯前端改动。
+- 部署说明：仅前端（`web/`）改动，零后端、零数据库迁移、零 Rust 变更、零 `deploy/payload.json` 变更；前端静态资源随控制面镜像发布，升级镜像并重启 `vm2api` 即可。
+
+## 1.4.286 — 2026-11-29 · 普通 KVM 槽的用户与 HOME 固定回 `kincli`，不再被记录的随机用户名带偏
+
+- **普通 KVM 槽不再解析到来宾里不存在的 `/home/<随机名>`（#2181）**：此前 #2015 为所有新建槽位（含普通 / legacy KVM）写入随机 `fingerprint.username`，而 `slotUser` / `slotHome` / `slotClaudeDir` 只看这个字段，所以普通 KVM 槽被解析为 `/home/<随机名>`。但普通 KVM 来宾由 `kin-guest-setup` 固定创建 `kincli`、9p 挂载 `/home/kincli`，于是官方登录 / 运维终端的 `HOME`、`CLAUDE_CONFIG_DIR`、`~/.kin/cli-node`、CRAG 原生 claude、`kernel.json` 的 `credential_path` 都指向来宾中不存在的目录；宿主侧的 UID/GID 也会落到 `1000:1000` 而不是来宾的 `999:987`。
+  - `src/lib/vm/slot-identity.mjs`：`slotUser()` 对 KVM 运行时且**非** custom-erofs 模式一律返回 `kincli`，`slotHome` / `slotClaudeDir` / `isCustomSlotUser` / `slotGuestUidGid` 随之回到 `kincli` 与 `999:987`。**Docker 与 custom-erofs KVM 继续使用随机用户名**；已经写入随机名的存量普通 KVM 槽自动恢复，不需要改 `vm.json`。
+  - 这些函数新增可选参数 `{ kvmMode, runtimeMode }`，与 `isCustomKvmMode` 同口径；`vm-runtime.mjs` 的 `buildKvmRunArgs`、`remote-slot.mjs` 的 `kvmSlotContainerBody`、`rust-kernel-supervisor.mjs` 的 `writeKernelConfig` 三个已拿到逐次覆盖值的调用点会透传，使被逐次强制为 custom-erofs 启动的槽仍按记录的随机用户引导。**未传 mode 的其余调用点按 `vm` 记录里的模式判断**。
+  - 随机用户名的生成与记录逻辑不变（普通 KVM 的记录值被忽略，之后切到 custom-erofs 时才生效）；来宾镜像与 `deploy/payload.json` 不变。
+  - **行为变化，升级前请知悉**：普通 KVM 槽的 HOME、`.claude` 目录与宿主侧 chown 对象会从 `/home/<随机名>`（`1000:1000`）变回 `/home/kincli`（`999:987`）。如果此前这类槽位已经在随机目录里写入过东西，那些文件不会被搬移；PR 说明的判断是来宾里本来就没有该目录，所以不应有有效数据，但我**没有在真实宿主上核对**。
+  - 测试 `slot-identity.test.mjs`、`wu3b-slot-user-runtime.test.mjs`：普通 KVM 带随机名仍得 `kincli`、custom-erofs 用随机名；还原 `slot-identity.mjs` 时该用例失败。
+  - 发布前在最新 `dev` 上验证：180 个引用这些函数或相关运行时的测试文件共 3291 个用例，3244 通过、29 skipped、18 失败；**这 18 个失败在不含本改动的 `dev` 上完全相同**（逐条名称比对一致；其中 13 个在 `egress.test.mjs`，其余 5 个未逐个归因），合入后没有新增失败；`test:ci` 通过。
+  - **已知边界**：未在 ph24 创建真实的普通 KVM 槽验证，需发版后观察；被逐次强制 custom-erofs 启动但仅靠默认判断的其余调用点（如终端、令牌引导）仍按记录模式解析，可能与来宾实际用户不一致，这属于后续跟进。
+- 部署说明：仅 `src/lib/` 控制面改动，零数据库迁移、零 Rust 变更、零 `deploy/payload.json` 变更；重启 `vm2api` 一次即可生效。
+
+## 1.4.285 — 2026-11-29 · 本机 KVM Codex 槽不再在每次启动或重载时被判成旧版 GPT 容器而重建
+
+- **本机 KVM Codex 槽不再因缺少 `kin.vm.role` 标签而被反复重建（#2184）**：此前 `codexContainerStale()` 只看容器的 `kin.vm.role=codex` 标签，而 KVM runner 的 `docker run` 从不打这个标签（它的 PID 1 是启动来宾），所以本机 KVM Codex 槽在每次 start / reload（`startVmRuntimeAdmitted` 的 replace、`slotWorkerNeedsRecreate`）都被判为旧版 GPT 容器，`docker rm -f` 重建整台 VM；重建失败就走 `runtime_start_failed`，导入 Codex 凭证后的槽位被打成「不可调度」。
+  - `src/lib/vm/vm-runtime.mjs`：`codexContainerStale()` 在 vm 或容器任一侧为 KVM 时不再判定为 stale，与远程路径的 `codexRoleMatches` 同一规则；**docker 的 GPT 容器缺标签仍会重建一次**，原有的保护保留。
+  - 测试 `test/unit/vm-runtime-replace.test.mjs`：KVM runner 不再被判需要重建；还原为旧实现时该用例失败。
+  - 作者另附 ph24 只读探针结果：vm-39 / vm-40（KVM Codex，role 为空）线上 `slotWorkerNeedsRecreate` 原为 true，修复后为 false；docker 槽 vm-codex-01 两侧均为 false。
+  - 发布前在最新 `dev` 上验证：475 个相关测试 449 通过、26 个 skipped、0 失败；`test:ci` 通过。
+  - **已知边界**：**没有在生产槽位上真实执行 start / reload / 凭证导入**，需发版后观察；本修复只去掉误判重建，不处理此前已被打成「不可调度」的槽位；这些槽位发版后是否自动恢复**未验证**，请发版后逐个确认。
+- 部署说明：仅 `src/lib/vm/` 控制面改动，零数据库迁移、零 Rust 变更、零 `deploy/payload.json` 变更；重启 `vm2api` 一次即可生效。
+
+## 1.4.284 — 2026-11-29 · 带 `SubagentHandback` 的子代理进度摘要不再排队超时（外部贡献）
+
+- **子代理的进度摘要请求使用独立会话，不再在父请求后面排队约 60 秒后超时（#2185，外部贡献 `Gitforxuyang`）**：Claude Code 子代理工作期间会复制当前对话和工具列表，发起一条只生成进度文字的 `agent_summary`。在 2.1.326 的一次请求中，继承的工具列表含有 `SubagentHandback`，该请求因客户端校验未通过而错过 #791 引入的临时会话，排在父请求后面约 60 秒后以 `session_queue_timeout` 结束，上游尝试次数为 0。
+  - `src/lib/protocol/agent-summary.mjs`、`src/lib/protocol/handle-protocol.mjs`：仅当同时满足以下条件，才为摘要路由单独复核一次直连 CLI 请求：校验唯一不合规的原因是 `non_official_tool:SubagentHandback`；请求带子代理 ID；末尾符合现有完整摘要指令；去掉 `SubagentHandback` 后直连校验通过。复核只用于摘要的会话路由，**下游策略仍使用原始的客户端判定**，不会把这类请求当作官方流量；摘要沿用现有的席位、计量和临时会话处理，席位已满时仍按正常容量限制排队。
+  - 测试 `test/unit/agent-summary-routing.test.mjs`（新增 1 个）：验证独立会话、席位、用量计量和客户端分类，并覆盖普通续聊、额外的非官方工具、缺少子代理 ID 和会话不匹配；还原为旧代码时该用例失败。
+  - 发布前在 `dev` 头上验证：982 个相关测试 981 通过、1 个 skipped、0 失败；`test:ci` 通过；格式与语法检查通过。
+  - **已知边界**：只覆盖 `SubagentHandback` 这一项继承的工具；其他继承工具造成的校验不通过不在本次范围。未用线上真实流量验证。
+- 部署说明：仅 `src/lib/protocol/` 控制面改动，零数据库迁移、零 Rust 变更、零 `deploy/payload.json` 变更；重启 `vm2api` 一次即可生效。
+
+## 1.4.283 — 2026-11-29 · 声明式升级调和：`POST /api/panel/fleet/reconcile` 与 `install.sh fleet-reconcile`，降低安装与升级负担
+
+- **新增一个统一的「先预览、再幂等收敛」的升级入口（#2176）**：此前每次升级后，需要在 `install.sh` 与面板的多个零散接口之间人工串联——拉 CRAG 包、逐槽 `crag-update` / `wrap-cli/sync`、`fleet-update` 遥测、KVM 基础镜像拉取。现在一条命令完成核对与收敛。
+  - `src/lib/vm/fleet-reconcile.mjs`（新增）、`src/lib/admin/panel-routes.mjs`：新增控制面接口 `POST /api/panel/fleet/reconcile`，**仅 `admin` 可调**（`super` / `user` 被拒）；请求参数逐项类型校验，订阅绑定只对 master key 或同源 admin 开放。
+  - `deploy/install.sh`：新增宿主命令 `fleet-reconcile`，参数 `--dry-run`（只预览不改）、`--pull-crag`（先拉 CRAG 发行包，可配 `--crag-version`）、`--recreate-outdated`、`--components crag,telemetry`；`scripts/fleet-services.mjs --reconcile` 为容器侧入口。
+  - **默认保守**：只自动执行 `skip` 与同镜像的 `hot_reload` / `update_stopped`；容器镜像过期或不能热加载的运行中槽位标为 `needs_recreate`（`deferred`），**不会停机**，必须显式 `--recreate-outdated`（接口为 `recreate_outdated_images: true`）才执行冷重建。遥测刷新沿用 `telemetry_unsupported` 当作跳过。
+  - **使用须知**：
+    - 升级后请先 `fleet-reconcile --dry-run` 看计划，确认后再去掉 `--dry-run`。
+    - `--recreate-outdated` 会对**全部**镜像过期的槽位冷重建，除并发数外没有按批次或比例的上限，请先用 `--dry-run` 看清影响面，再决定是否分批（用 `ids` 指定槽位）。
+    - 这是新的对外运维接口，后续变更语义有成本。
+  - 测试：`fleet-services.test.mjs`（扩充）、`panel-acl.test.mjs`、`test/deploy/test_install_schedule.py`；把「过期镜像直接重建」或「去掉 dry-run 守卫」任一处改坏，测试都会失败。
+  - 发布前在合入后的 `dev` 上验证：语法、格式、`bash -n`、安装脚本测试 33/33、217 个关联测试、`test:ci` 全部通过。
+  - **已知边界**：**没有在真实 KVM 宿主或 `ph24` 上跑过**，热加载、冷重建与 `docker pull` 路径都只在测试桩里验证；PR 说明里写的 `--crag-tag` 与 `install.sh` 实际参数 `--crag-version` 不一致，以后者为准。
+  - **评审说明**：本改动标注 `[架构评审]`，经维护者说明其目的（降低安装与升级负担）后批准合入。
+- 部署说明：零数据库迁移、零 Rust 变更、零 `deploy/payload.json` 变更；`install.sh` 新增 `fleet-reconcile` 子命令。重启 `vm2api` 一次即可生效。
+
 ## 1.4.282 — 2026-11-29 · Gemini 面板在宿主瞬时变慢时不再闪烁成「Gemini 0」（#2114）
 
 - **宿主瞬时错误时，在 60 秒内返回最近一次成功的 Gemini 列表快照（#2177，Fixes #2114，报告者 `nanobanana123`）**：此前 `GET /api/panel/gemini` 对所有宿主错误都返回 `200` + `available:false` + `environments:[]`。宿主变慢或重启时（超时、拒绝连接、socket 暂缺），前端用空数组覆盖已显示的列表，下一轮轮询恢复后又出现，表现为「Gemini 2 → 0 → 2」反复闪烁。
